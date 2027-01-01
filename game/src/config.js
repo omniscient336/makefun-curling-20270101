@@ -17,10 +17,27 @@ export const ICE = {
   restitution: 0.92,     // stone-on-stone bounce
   stopSpeed: 4,
 };
-export const SHOT = { minPower: 150, maxPower: 620, defaultPower: 392 };
+export const SHOT = { minPower: 150, maxPower: 620, defaultPower: 332 };
 export function houseDistance(stone) {
   return Math.hypot(stone.x - HOUSE.x, stone.y - HOUSE.y);
 }
 export function inHouse(stone) {
   return houseDistance(stone) <= HOUSE.radii[0] + STONE_RADIUS;
 }
+
+// Shot-call presets: picking one sets power and aims at its target.
+export const SHOT_TYPES = [
+  { id: "draw", name: "DRAW", power: 332, target: "button" },
+  { id: "guard", name: "GUARD", power: 278, target: "guard" },
+  { id: "takeout", name: "TAKEOUT", power: 455, target: "shot" },
+];
+// On-ice shot-call panel geometry (drawn by hud.js, clicked in main.js).
+export const SHOT_PANEL = { x: 262, y: 148, width: 156, height: 206 };
+export const SHOT_BUTTONS = SHOT_TYPES.map((shot, i) => ({
+  id: shot.id, x: SHOT_PANEL.x + 12, y: SHOT_PANEL.y + 34 + i * 36,
+  width: SHOT_PANEL.width - 24, height: 30,
+}));
+export const SOUND_BUTTON = {
+  x: SHOT_PANEL.x + 12, y: SHOT_PANEL.y + SHOT_PANEL.height - 30,
+  width: SHOT_PANEL.width - 24, height: 26,
+};
