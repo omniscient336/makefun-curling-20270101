@@ -9,9 +9,14 @@ A complete top-down curling match against a rival skip, built for the
 Four ends, six stones a side, the hammer to whoever did not score last.
 
 Play it by opening `game/index.html` in a desktop browser — no network,
-no build step. Mouse aims, wheel or arrow keys set power, A/D puts the
-curl on, SPACE or click throws, and holding SPACE with the brush ahead
-of your stone sweeps it farther. The rival draws to the button, guards
+no build step. Call your shot first — 1 Draw, 2 Guard, 3 Takeout, or
+click the on-ice Shot Call panel — and the game presets power and line
+for it. Mouse aims, wheel or arrow keys set power, A/D puts the curl
+on, SPACE or click throws, and steering your two sweepers ahead of the
+stone while holding SPACE sweeps it farther. M toggles sound. The
+thrower, skip and sweepers are on the ice with you, shot stone is
+ringed and tagged, and match stats (shots, stones in the house,
+takeout hits) track your game. The rival draws to the button, guards
 a house it owns, and takes out your shot stone.
 
 Run `node main.ts` to hand the entry in: it copies `game/` and
