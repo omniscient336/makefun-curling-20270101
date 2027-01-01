@@ -1,0 +1,1 @@
+export default [{files:['game/src/*.js'],languageOptions:{ecmaVersion:2022,sourceType:'module',globals:{window:'readonly',document:'readonly',performance:'readonly',requestAnimationFrame:'readonly',AudioContext:'readonly',location:'readonly',URLSearchParams:'readonly'}},rules:{'no-undef':'error','no-unused-vars':'warn','no-redeclare':'error'}}];
