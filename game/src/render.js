@@ -1,5 +1,5 @@
 // Scene composition: arena, stones, players and HUD in draw order.
-import { HACK, HOUSE, STONE_RADIUS, TEAMS, VIEW, houseDistance, inHouse } from "./config.js";
+import { HACK, STONE_RADIUS, TEAMS, VIEW, houseDistance, inHouse } from "./config.js";
 import { drawBackdrop, drawHouse, drawSheet } from "./arena.js";
 import { drawSkip, drawSweepers, drawThrower } from "./players.js";
 import { drawBanner, drawBottomBar, drawScoreboard, drawShotPanel } from "./hud.js";
@@ -47,8 +47,8 @@ function drawTrails(ctx, state) {
     if (!stone.trail || stone.trail.length < 2) continue;
     for (let i = 1; i < stone.trail.length; i++) {
       const a = stone.trail[i - 1], b = stone.trail[i];
-      ctx.strokeStyle = b.swept ? "rgba(255,190,40,.55)" : "rgba(90,140,180,.38)";
-      ctx.lineWidth = b.swept ? 11 : 7;
+      ctx.strokeStyle = b.swept ? "rgba(255,176,32,.75)" : "rgba(40,100,155,.55)";
+      ctx.lineWidth = b.swept ? 14 : 9;
       ctx.lineCap = "round";
       ctx.beginPath();
       ctx.moveTo(a.x, a.y);
@@ -61,7 +61,7 @@ function drawTrails(ctx, state) {
 function drawAimLine(ctx, state) {
   ctx.save();
   ctx.setLineDash([3, 13]);
-  ctx.strokeStyle = "rgba(18,49,77,.78)";
+  ctx.strokeStyle = "rgba(10,38,66,.9)";
   ctx.lineWidth = 5;
   ctx.lineCap = "round";
   ctx.beginPath();
@@ -90,52 +90,87 @@ function drawAimLine(ctx, state) {
 
 export function drawStone(ctx, state, stone) {
   const team = TEAMS[stone.team];
-  // Contact shadow and a faint ice reflection under the granite.
-  ellipse(ctx, stone.x + 3, stone.y + STONE_RADIUS - 2, STONE_RADIUS, 6, "rgba(25,60,95,.35)");
-  ellipse(ctx, stone.x, stone.y + STONE_RADIUS + 5, STONE_RADIUS - 5, 4,
-          stone.team === 0 ? "rgba(215,38,61,.20)" : "rgba(244,180,26,.25)");
+  const R = STONE_RADIUS + 3; // visual granite, physics radius unchanged
+  // Long floodlight shadow + coloured reflection on the ice.
+  ctx.save();
+  ctx.translate(stone.x + 20, stone.y + R - 1);
+  ctx.rotate(0.12);
+  ellipse(ctx, 0, 0, R + 14, 7, "rgba(8,35,62,.42)");
+  ctx.restore();
+  ellipse(ctx, stone.x, stone.y + R + 6, R - 4, 4.5,
+          stone.team === 0 ? "rgba(200,16,46,.30)" : "rgba(232,160,12,.34)");
+  // Granite body: dark speckled stone with a lit bevel.
   const body = ctx.createRadialGradient(
-    stone.x - 6, stone.y - 7, 3, stone.x, stone.y, STONE_RADIUS + 2);
-  body.addColorStop(0, "#ffffff");
-  body.addColorStop(0.6, "#ccd8e1");
-  body.addColorStop(1, "#7e93a3");
+    stone.x - 8, stone.y - 9, 3, stone.x, stone.y, R + 2);
+  body.addColorStop(0, "#f2f6f9");
+  body.addColorStop(0.45, "#aebfca");
+  body.addColorStop(0.8, "#5f7686");
+  body.addColorStop(1, "#33485a");
   ctx.beginPath();
-  ctx.arc(stone.x, stone.y, STONE_RADIUS, 0, Math.PI * 2);
+  ctx.arc(stone.x, stone.y, R, 0, Math.PI * 2);
   ctx.fillStyle = body;
   ctx.fill();
-  ctx.strokeStyle = "rgba(40,70,100,.45)";
-  ctx.lineWidth = 1.5;
-  ctx.stroke();
-  ctx.beginPath();
-  ctx.arc(stone.x, stone.y, STONE_RADIUS - 4.5, 0, Math.PI * 2);
-  ctx.fillStyle = team.color;
-  ctx.fill();
-  ctx.strokeStyle = team.dark;
+  ctx.strokeStyle = "rgba(10,30,50,.7)";
   ctx.lineWidth = 2;
   ctx.stroke();
-  // Handle across the top, turned by the stone's spin.
+  for (let i = 0; i < 18; i++) { // granite speckle, stable per stone
+    const a = (i * 137.5 + stone.x) * Math.PI / 180;
+    const r = 4 + ((i * 29) % (R - 5));
+    ctx.fillStyle = i % 3 ? "rgba(20,40,58,.35)" : "rgba(255,255,255,.4)";
+    ctx.beginPath();
+    ctx.arc(stone.x + Math.cos(a) * r, stone.y + Math.sin(a) * r, 1.3, 0, Math.PI * 2);
+    ctx.fill();
+  }
+  // Coloured top cap with radial shading and a white ring.
+  const cap = ctx.createRadialGradient(
+    stone.x - 5, stone.y - 6, 2, stone.x, stone.y, R - 4);
+  cap.addColorStop(0, team.light);
+  cap.addColorStop(0.55, team.color);
+  cap.addColorStop(1, team.dark);
+  ctx.beginPath();
+  ctx.arc(stone.x, stone.y, R - 5, 0, Math.PI * 2);
+  ctx.fillStyle = cap;
+  ctx.fill();
+  ctx.strokeStyle = "rgba(255,255,255,.9)";
+  ctx.lineWidth = 2.4;
+  ctx.stroke();
+  // 3D handle: posts + bar, turned by spin.
   const angle = (stone.spin || 0) * 0.9 + (stone.moving ? performance.now() / 900 : 0.4);
-  ctx.strokeStyle = "#f7fafc";
-  ctx.lineWidth = 5;
+  const hx = Math.cos(angle), hy = Math.sin(angle);
+  for (const sgn of [-1, 1]) {
+    ellipse(ctx, stone.x + hx * 8 * sgn, stone.y + hy * 8 * sgn, 4.6, 4.6, "#22384f");
+    ellipse(ctx, stone.x + hx * 8 * sgn - 1, stone.y + hy * 8 * sgn - 1.5, 2.4, 2.4, "#5f7686");
+  }
+  ctx.strokeStyle = "#16283c";
+  ctx.lineWidth = 7;
   ctx.lineCap = "round";
   ctx.beginPath();
-  ctx.moveTo(stone.x - Math.cos(angle) * 8, stone.y - Math.sin(angle) * 8);
-  ctx.lineTo(stone.x + Math.cos(angle) * 8, stone.y + Math.sin(angle) * 8);
+  ctx.moveTo(stone.x - hx * 9, stone.y - hy * 9 - 2);
+  ctx.lineTo(stone.x + hx * 9, stone.y + hy * 9 - 2);
   ctx.stroke();
-  // Specular glint on the granite and a short wake tick while sliding.
-  ellipse(ctx, stone.x - 6, stone.y - 8, 5, 3, "rgba(255,255,255,.75)");
+  ctx.strokeStyle = "#f7fafc";
+  ctx.lineWidth = 4;
+  ctx.beginPath();
+  ctx.moveTo(stone.x - hx * 9, stone.y - hy * 9 - 3.5);
+  ctx.lineTo(stone.x + hx * 9, stone.y + hy * 9 - 3.5);
+  ctx.stroke();
+  ellipse(ctx, stone.x - 8, stone.y - 11, 6.5, 3.4, "rgba(255,255,255,.85)");
   if (stone.moving && Math.hypot(stone.vx || 0, stone.vy || 0) > 30) {
     const sp = Math.hypot(stone.vx, stone.vy);
-    line(ctx, stone.x - (stone.vx / sp) * 24, stone.y - (stone.vy / sp) * 24,
-         stone.x - (stone.vx / sp) * 38, stone.y - (stone.vy / sp) * 38,
-         "rgba(38,84,124,.35)", 3);
+    for (const off of [-7, 0, 7]) {
+      line(ctx, stone.x - (stone.vx / sp) * 28 - (stone.vy / sp) * off,
+           stone.y - (stone.vy / sp) * 28 + (stone.vx / sp) * off,
+           stone.x - (stone.vx / sp) * 48 - (stone.vy / sp) * off,
+           stone.y - (stone.vy / sp) * 48 + (stone.vx / sp) * off,
+           "rgba(255,255,255,.55)", 2.6);
+    }
   }
   if (stone.hitFlash > 0) {
-    for (const r of [STONE_RADIUS + 6, STONE_RADIUS + 13]) {
+    for (const r of [R + 7, R + 15]) {
       ctx.beginPath();
       ctx.arc(stone.x, stone.y, r, 0, Math.PI * 2);
       ctx.strokeStyle = `rgba(255,190,40,${Math.min(1, stone.hitFlash)})`;
-      ctx.lineWidth = 3;
+      ctx.lineWidth = 3.5;
       ctx.stroke();
     }
     if (!state.frozen) stone.hitFlash = Math.max(0, stone.hitFlash - 0.04);
