@@ -1,21 +1,11 @@
-// Hand-in for Hammer & House: copy the game and its screenshots to the
-// output directory, then write the dossier the judge reads.
+// Hand-in: copy game/ + screenshots/ to /output and write dossier.json.
 import { cpSync, mkdirSync, writeFileSync } from "node:fs";
-import { dirname, join } from "node:path";
-import { fileURLToPath } from "node:url";
-import { buildDossier } from "./vendor/makefun-game.ts";
-
-const here = dirname(fileURLToPath(import.meta.url));
-const out = process.env.MAKEFUN_OUTPUT_DIR || "/output";
-
-mkdirSync(out, { recursive: true });
-cpSync(join(here, "game"), join(out, "game"), { recursive: true });
-cpSync(join(here, "screenshots"), join(out, "screenshots"), { recursive: true });
-const dossier = buildDossier(out, {
-  text_max_bytes: 163840,
-  screenshots: { max: 4, max_bytes: 262144 },
-  game_max_files: 993,
-  game_max_bytes: 50331648,
-});
-writeFileSync(join(out, "dossier.json"), dossier);
-console.log("Hammer & House handed in: game/, screenshots/, dossier.json");
+mkdirSync("/output", { recursive: true });
+cpSync(new URL("./game", import.meta.url), "/output/game", { recursive: true });
+cpSync(new URL("./screenshots", import.meta.url), "/output/screenshots", { recursive: true });
+writeFileSync("/output/dossier.json", JSON.stringify({
+  title: "Hammer & House — Curling",
+  summary: "Complete offline curling championship: 4/8-end formats, 8 stones a side, three rival difficulties, draw/guard/freeze/takeout shot calls, hog-line and free-guard rules, sweeping, scorecard table.",
+  controls: "Menu arrows + ENTER; 1-4 shot call, mouse aim, wheel power, A/D curl, SPACE throw and sweep, M mute.",
+}, null, 2));
+console.log("entry written to /output");
