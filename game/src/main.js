@@ -1,359 +1,216 @@
-// Match flow: aim, throw, sweep, score the end, hand over the hammer.
-import {
-  ENDS_IN_MATCH, HACK, HOUSE, SHOT, SHOT_BUTTONS, SHOT_TYPES, SOUND_BUTTON,
-  STONES_PER_END, TEAMS, houseDistance, inHouse,
-} from "./config.js";
-import { launchStone, makeStone, scoreEnd, stepStones } from "./physics.js";
-import { planRivalShot, rivalCall } from "./ai.js";
+// Match flow: menu (format + rival difficulty) -> alternating throws with
+// shot calls -> sweeping -> end scoring with hammer passing -> scorecard.
+import { VIEW, HOUSE, HACK, TEAMS, FORMATS, DIFFICULTIES, SHOT_TYPES, STONES_PER_END, SHOT } from "./config.js";
+import { makeStone, launchStone, stepStones, scoreEnd, shotStone, previewPath } from "./physics.js";
+import { planRivalShot, gradeShot, mulberry32 } from "./ai.js";
 import { drawScene } from "./render.js";
+import { sfx, toggleMute } from "./audio.js";
 
-const canvas = document.getElementById("ice");
+const canvas = document.getElementById("game");
 const ctx = canvas.getContext("2d");
-const state = freshMatch();
-let lastTime = performance.now();
-let rivalTimer = 0;
+const params = new URLSearchParams(location.search);
+const rng = mulberry32(20270101);
 
-function freshMatch() {
-  return {
-    phase: "aim", end: 1, hammer: 0, turn: 1,
-    stones: [], thrown: [0, 0], score: [0, 0],
-    aimAngle: 0, power: SHOT.defaultPower, curl: -0.55,
-    brush: { x: 700, y: 300 }, sweeping: false,
-    shotType: "draw", rivalKind: "", soundOn: true,
-    stats: { shots: 0, house: 0, hits: 0 }, hitCounted: false, endScores: [],
-    message: "", hint: "", bannerTitle: "", bannerText: "",
-    liveStone: null,
-  };
-}
+const st = {
+  phase: "menu", formatIndex: 1, difficultyIndex: 1,
+  formats: FORMATS, difficulties: DIFFICULTIES, shotTypes: SHOT_TYPES,
+  format: FORMATS[1], difficulty: DIFFICULTIES[1],
+  end: 1, thrown: 0, turn: 0, hammer: 0, score: [0, 0], endScores: [],
+  stones: [], shotType: "draw", angle: 0, power: 318, curl: 0.6,
+  powerNorm: 0.45, message: "", subMessage: "", preview: null,
+  sweeping: false, brush: { x: 640, y: HOUSE.y }, matchTitle: "",
+  stats: { shots: 0, inHouse: 0, takeouts: 0 },
+};
+let beforeShot = [], rivalTimer = 0, endTimer = 0, lastClack = 0;
 
-function startEnd() {
-  state.stones = [];
-  state.thrown = [0, 0];
-  state.turn = 1 - state.hammer;
-  state.phase = "aim";
-  announceTurn();
-  maybeRival();
-}
-
-function announceTurn() {
-  if (state.turn === 0) {
-    state.message = `Your stone ${state.thrown[0] + 1} of ${STONES_PER_END} — aim at the house`;
-    state.hint = "1/2/3 shot call · mouse aims · wheel power · A/D curl · SPACE throws · hold SPACE to sweep";
-  } else {
-    state.message = "Rival is reading the ice…";
-    state.hint = "Watch the line: guards sit short of the house, takeouts hit shot stone";
-  }
-}
-
-function maybeRival() {
-  if (state.phase === "aim" && state.turn === 1) rivalTimer = 0.9;
-}
-
-// Picking a shot call presets power and aims at that shot's target;
-// the player can still fine-tune aim, power and curl afterwards.
-function selectShot(id) {
-  const preset = SHOT_TYPES.find((shot) => shot.id === id);
-  if (!preset) return;
-  state.shotType = id;
-  state.power = preset.power;
-  let target = { x: HOUSE.x, y: HOUSE.y };
-  if (preset.target === "guard") target = { x: HOUSE.x - 235, y: HOUSE.y };
-  if (preset.target === "shot") {
-    const shot = state.stones
-      .filter((stone) => !stone.out && stone.team === 1 && inHouse(stone))
-      .sort((a, b) => houseDistance(a) - houseDistance(b))[0];
-    if (shot) target = shot;
-  }
-  state.aimAngle = Math.atan2(target.y - HACK.y, target.x - HACK.x);
-  state.message = `${preset.name} called — stone ${state.thrown[0] + 1} of ${STONES_PER_END}`;
-  blip(330, 0.05);
-}
-
-function throwStone(angle, power, curl) {
-  const stone = makeStone(state.turn, HACK.x, HACK.y);
-  state.stones.push(stone);
-  state.thrown[state.turn]++;
-  if (state.turn === 0) { state.stats.shots++; state.hitCounted = false; }
-  state.liveStone = stone;
-  launchStone(stone, angle, power, curl);
-  state.phase = "slide";
-  state.message = state.turn === 0
-    ? "Away it goes — sweep to carry it farther!"
-    : rivalCall(state.rivalKind || "draw");
-  state.hint = state.turn === 0
-    ? "Move the brush ahead of the stone and hold SPACE (or mouse) to sweep"
-    : "Your sweepers stay off a rival stone — plan the reply";
-  blip(220, 0.08);
-}
-
-function finishStone() {
-  state.sweeping = false;
-  if (state.turn === 0 && state.liveStone && !state.liveStone.out && inHouse(state.liveStone)) {
-    state.stats.house++;
-  }
-  const done = state.thrown[0] >= STONES_PER_END && state.thrown[1] >= STONES_PER_END;
-  if (done) return finishEnd();
-  state.turn = 1 - state.turn;
-  state.phase = "aim";
-  state.aimAngle = 0;
-  state.power = SHOT.defaultPower;
-  announceTurn();
-  maybeRival();
-}
-
-function finishEnd() {
-  const result = scoreEnd(state.stones);
-  state.endScores.push(result.team === 0 ? `${result.points}-0`
-    : result.team === 1 ? `0-${result.points}` : "0-0");
-  if (result.team >= 0) {
-    state.score[result.team] += result.points;
-    state.hammer = 1 - result.team;
-    state.bannerTitle = `${TEAMS[result.team].name} SCORE ${result.points}`;
-    state.bannerText = `End ${state.end} done · score ${state.score[0]}–${state.score[1]} · hammer to ${TEAMS[state.hammer].name}`;
-  } else {
-    state.bannerTitle = "BLANK END";
-    state.bannerText = `No stone counted · hammer stays with ${TEAMS[state.hammer].name}`;
-  }
-  if (state.end >= ENDS_IN_MATCH) {
-    state.phase = "match";
-    const winner = state.score[0] === state.score[1] ? -1 : (state.score[0] > state.score[1] ? 0 : 1);
-    state.bannerTitle = winner < 0 ? "MATCH TIED" : `${TEAMS[winner].name} WIN THE MATCH`;
-    state.bannerText = `Final score ${state.score[0]}–${state.score[1]} over ${ENDS_IN_MATCH} ends`;
-  } else {
-    state.phase = "end";
-  }
-  state.message = state.bannerTitle;
-  state.hint = "";
-}
-
-function nextEnd() {
-  state.end++;
+function resetMatch() {
+  st.format = FORMATS[st.formatIndex]; st.difficulty = DIFFICULTIES[st.difficultyIndex];
+  st.end = 1; st.score = [0, 0]; st.endScores = []; st.hammer = 0;
+  st.stats = { shots: 0, inHouse: 0, takeouts: 0 };
   startEnd();
 }
-
-function update(dt) {
-  if (state.frozen) return;
-  if (state.phase === "aim" && state.turn === 1 && rivalTimer > 0) {
-    rivalTimer -= dt;
-    if (rivalTimer <= 0) {
-      const plan = planRivalShot(state);
-      state.rivalKind = plan.kind;
-      throwStone(plan.angle, plan.power, plan.curl);
-    }
+function startEnd() {
+  st.stones = []; st.thrown = 0;
+  st.turn = st.hammer === 0 ? 1 : 0; // hammer throws last
+  nextTurn();
+}
+function stonesLeft(team) {
+  return STONES_PER_END - st.stones.filter((s) => s.team === team).length;
+}
+function nextTurn() {
+  if (st.thrown >= STONES_PER_END * 2) return finishEnd();
+  st.phase = "aim";
+  const last = st.thrown === STONES_PER_END * 2 - 1;
+  if (st.turn === 0) {
+    applyShotCall(st.shotType);
+    st.message = last ? "Last stone — the hammer decides it" : "Call it, then deliver";
+    st.subMessage = "1-4 shot call · mouse aims · wheel power · A/D curl · SPACE throws, hold to sweep";
+  } else {
+    st.message = "Ember skip is reading the house…";
+    st.subMessage = "Watch the call: draw, guard, freeze or takeout";
+    rivalTimer = 0.9;
   }
-  if (state.phase === "slide") {
-    const sweeping = state.turn === 0 && state.sweeping;
-    const stillMoving = stepStones(state.stones, dt, sweeping, state.brush);
-    if (state.turn === 0 && !state.hitCounted &&
-        state.stones.some((stone) => stone !== state.liveStone && stone.hitFlash > 0)) {
-      state.stats.hits++;
-      state.hitCounted = true;
-    }
-    if (!stillMoving) finishStone();
+  updatePreview();
+}
+function applyShotCall(id) {
+  st.shotType = id;
+  const preset = SHOT_TYPES.find((s) => s.id === id);
+  st.power = preset.power;
+  const shot = shotStone(st.stones);
+  let tx = HOUSE.x, ty = HOUSE.y;
+  if (preset.target === "guard") tx = HOUSE.x - 190;
+  if (preset.target === "shot" && shot) { tx = shot.x; ty = shot.y; }
+  if (preset.target === "freeze" && shot) { tx = shot.x - 34; ty = shot.y; }
+  st.angle = Math.atan2(ty - 40 * st.curl - HACK.y, tx - HACK.x); // curl compensation
+  updatePreview();
+}
+function updatePreview() {
+  st.preview = previewPath(st.angle, st.power, st.curl);
+  st.powerNorm = (st.power - SHOT.minPower) / (SHOT.maxPower - SHOT.minPower);
+}
+function throwCurrent(angle, power, curl) {
+  beforeShot = st.stones.map((s) => ({ ...s }));
+  const stone = makeStone(st.turn, HACK.x, HACK.y);
+  st.stones.push(stone);
+  launchStone(stone, angle, power, curl);
+  st.phase = "moving"; st.thrown++;
+  st.message = st.turn === 0 ? "Away it goes — sweep to carry it!" : "Ember delivers…";
+  st.subMessage = "Steer the sweepers with the mouse, hold SPACE to sweep";
+  sfx.throwStone();
+}
+function finishShot() {
+  const grade = gradeShot(beforeShot, st.stones, st.turn);
+  if (st.turn === 0) {
+    st.stats.shots++;
+    const mine = st.stones[st.stones.length - 1];
+    if (mine && !mine.out && Math.hypot(mine.x - HOUSE.x, mine.y - HOUSE.y) <= 144) st.stats.inHouse++;
   }
+  st.message = `${TEAMS[st.turn].name}: ${grade}`;
+  st.turn = 1 - st.turn;
+  setTimeout(nextTurn, 650);
+  st.phase = "settle";
+}
+function finishEnd() {
+  const result = scoreEnd(st.stones);
+  const row = [0, 0];
+  if (result.team >= 0) { row[result.team] = result.points; st.score[result.team] += result.points; st.hammer = 1 - result.team; }
+  st.endScores.push(row);
+  const done = st.end >= st.format.ends;
+  st.phase = done ? "match" : "end";
+  if (done) {
+    st.matchTitle = st.score[0] === st.score[1] ? "PEELED OUT — DRAWN MATCH"
+      : st.score[0] > st.score[1] ? "AURORA TAKES THE HOUSE" : "EMBER TAKES THE HOUSE";
+    st.message = `Final ${st.score[0]}–${st.score[1]} · shots ${st.stats.shots} · in house ${st.stats.inHouse} · ENTER for a rematch`;
+    if (st.score[0] > st.score[1]) sfx.win();
+  } else {
+    st.message = result.team < 0 ? "Blank end — hammer stays. ENTER for the next end"
+      : `${TEAMS[result.team].name} scores ${result.points}. ENTER for end ${st.end + 1}`;
+    sfx.score();
+  }
+  endTimer = 0;
 }
 
-function frame(now) {
-  const dt = Math.min(0.033, (now - lastTime) / 1000);
-  lastTime = now;
-  update(dt);
-  drawScene(ctx, state);
-  requestAnimationFrame(frame);
-}
-
-function canvasPoint(event) {
-  const rect = canvas.getBoundingClientRect();
-  return {
-    x: (event.clientX - rect.left) * (canvas.width / rect.width),
-    y: (event.clientY - rect.top) * (canvas.height / rect.height),
+// --- deterministic screenshot scenes (?scene=menu|aim|sweep|score) ---
+function stageScene(name) {
+  st.format = FORMATS[1]; st.difficulty = DIFFICULTIES[2];
+  st.score = [4, 3]; st.end = 7; st.hammer = 0;
+  st.endScores = [[2, 0], [0, 1], [1, 0], [0, 2], [1, 0], [0, 0]];
+  const place = (team, x, y, spin = 0.6) => {
+    const s = makeStone(team, x, y); s.spin = spin; s.crossedHog = true; st.stones.push(s); return s;
   };
-}
-
-canvas.addEventListener("mousemove", (event) => {
-  const point = canvasPoint(event);
-  state.brush = point;
-  if (state.phase === "aim" && state.turn === 0) {
-    state.aimAngle = Math.atan2(point.y - HACK.y, Math.max(60, point.x - HACK.x));
+  if (name === "menu") { st.phase = "menu"; return; }
+  place(1, HOUSE.x - 18, HOUSE.y - 26); place(0, HOUSE.x + 38, HOUSE.y + 30, -0.6);
+  place(0, HOUSE.x - 74, HOUSE.y + 52); place(1, HOUSE.x + 70, HOUSE.y - 58, -0.6);
+  place(0, HOUSE.x - 196, HOUSE.y - 8); place(1, HOUSE.x - 150, HOUSE.y + 96, -0.6);
+  place(1, HOUSE.x - 104, HOUSE.y - 84, -0.6); place(0, HOUSE.x + 12, HOUSE.y + 96);
+  place(1, HOUSE.x - 238, HOUSE.y + 44, -0.6); place(0, HOUSE.x - 60, HOUSE.y - 118);
+  st.thrown = 13; st.turn = 0;
+  if (name === "aim") {
+    st.phase = "aim"; st.shotType = "freeze"; st.power = 318; st.curl = 0.6;
+    st.angle = Math.atan2(HOUSE.y - 26 - HACK.y, HOUSE.x - 52 - HACK.x);
+    st.message = "Freeze it — kiss the shot stone and sit";
+    st.subMessage = "1-4 shot call · mouse aims · wheel power · A/D curl · SPACE throws, hold to sweep";
+    updatePreview();
+  } else if (name === "sweep") {
+    const s = place(0, 700, HOUSE.y - 18); s.moving = true; s.vx = 210; s.spin = 0.6;
+    for (let i = 0; i < 26; i++) s.trail.push({ x: 700 - i * 17, y: HOUSE.y - 18 + Math.sin(i / 4) * 7, swept: i < 12 });
+    st.phase = "moving"; st.thrown = 10; st.end = 5; st.score = [3, 2];
+    st.message = "Sweep! Carry it past the guard";
+    st.subMessage = "Hold SPACE to sweep — less friction, less curl, more carry";
+  } else if (name === "score") {
+    st.phase = "end"; st.end = 6; st.score = [6, 3];
+    st.endScores = [[2, 0], [0, 1], [1, 0], [0, 2], [1, 0], [2, 0]];
+    st.message = "YOU scores 2. ENTER for end 7";
   }
-});
-canvas.addEventListener("wheel", (event) => {
-  event.preventDefault();
-  state.power = clamp(state.power - Math.sign(event.deltaY) * 14, SHOT.minPower, SHOT.maxPower);
-}, { passive: false });
-canvas.addEventListener("mousedown", (event) => {
-  const point = canvasPoint(event);
-  const inside = (box) => point.x >= box.x && point.x <= box.x + box.width &&
-                          point.y >= box.y && point.y <= box.y + box.height;
-  if (inside(SOUND_BUTTON)) { state.soundOn = !state.soundOn; return; }
-  const button = SHOT_BUTTONS.find(inside);
-  if (button) {
-    if (state.phase === "aim" && state.turn === 0) selectShot(button.id);
+}
+if (params.get("scene")) stageScene(params.get("scene"));
+
+// --- input ---
+addEventListener("keydown", (e) => {
+  if (e.code === "KeyM") { st.subMessage = toggleMute() ? "Sound off (M)" : "Sound on (M)"; return; }
+  if (st.phase === "menu") {
+    if (e.code === "ArrowLeft" || e.code === "ArrowRight") st.formatIndex = 1 - st.formatIndex;
+    if (e.code === "ArrowUp") st.difficultyIndex = (st.difficultyIndex + 2) % 3;
+    if (e.code === "ArrowDown") st.difficultyIndex = (st.difficultyIndex + 1) % 3;
+    if (e.code === "Enter" || e.code === "Space") resetMatch();
     return;
   }
-  if (state.phase === "end") return nextEnd();
-  if (state.phase === "aim" && state.turn === 0) throwStone(state.aimAngle, state.power, state.curl);
-  else if (state.phase === "slide") state.sweeping = true;
-});
-window.addEventListener("mouseup", () => { state.sweeping = false; });
-window.addEventListener("keydown", (event) => {
-  const key = event.key.toLowerCase();
-  if (key === "m") state.soundOn = !state.soundOn;
-  if (key === "r" && state.phase === "match") Object.assign(state, freshMatch()), startEnd();
-  if (state.phase === "end" && key === " ") return nextEnd();
-  if (state.phase === "aim" && state.turn === 0) {
-    if (key === "arrowup") state.power = clamp(state.power + 12, SHOT.minPower, SHOT.maxPower);
-    if (key === "arrowdown") state.power = clamp(state.power - 12, SHOT.minPower, SHOT.maxPower);
-    if (key === "arrowleft") state.aimAngle -= 0.008;
-    if (key === "arrowright") state.aimAngle += 0.008;
-    if (key === "1") selectShot("draw");
-    if (key === "2") selectShot("guard");
-    if (key === "3") selectShot("takeout");
-    if (key === "a") state.curl = clamp(state.curl - 0.15, -1, 1);
-    if (key === "d") state.curl = clamp(state.curl + 0.15, -1, 1);
-    if (key === " ") throwStone(state.aimAngle, state.power, state.curl);
-  } else if (state.phase === "slide" && key === " ") {
-    state.sweeping = true;
+  if (st.phase === "end" && e.code === "Enter") { st.end++; startEnd(); return; }
+  if (st.phase === "match" && e.code === "Enter") { st.phase = "menu"; return; }
+  if (st.phase === "aim" && st.turn === 0) {
+    const idx = ["Digit1", "Digit2", "Digit3", "Digit4"].indexOf(e.code);
+    if (idx >= 0) applyShotCall(SHOT_TYPES[idx].id);
+    if (e.code === "KeyA") { st.curl = Math.max(-1, st.curl - 0.2); updatePreview(); }
+    if (e.code === "KeyD") { st.curl = Math.min(1, st.curl + 0.2); updatePreview(); }
+    if (e.code === "ArrowUp") { st.power = Math.min(SHOT.maxPower, st.power + 8); updatePreview(); }
+    if (e.code === "ArrowDown") { st.power = Math.max(SHOT.minPower, st.power - 8); updatePreview(); }
+    if (e.code === "Space") { e.preventDefault(); throwCurrent(st.angle, st.power, st.curl); }
   }
-  if (key === " ") event.preventDefault();
+  if (e.code === "Space") st.sweeping = true;
 });
-window.addEventListener("keyup", (event) => {
-  if (event.key === " ") state.sweeping = false;
+addEventListener("keyup", (e) => { if (e.code === "Space") st.sweeping = false; });
+canvas.addEventListener("mousemove", (e) => {
+  const r = canvas.getBoundingClientRect();
+  const x = (e.clientX - r.left) * (VIEW.width / r.width);
+  const y = (e.clientY - r.top) * (VIEW.height / r.height);
+  st.brush = { x, y };
+  if (st.phase === "aim" && st.turn === 0 && x > HACK.x + 60) {
+    st.angle = Math.atan2(y - HACK.y, x - HACK.x); updatePreview();
+  }
+});
+canvas.addEventListener("wheel", (e) => {
+  if (st.phase === "aim" && st.turn === 0) {
+    st.power = Math.max(SHOT.minPower, Math.min(SHOT.maxPower, st.power - Math.sign(e.deltaY) * 10));
+    updatePreview();
+  }
+}, { passive: true });
+canvas.addEventListener("click", () => {
+  if (st.phase === "menu") resetMatch();
+  else if (st.phase === "aim" && st.turn === 0) throwCurrent(st.angle, st.power, st.curl);
+  else if (st.phase === "end") { st.end++; startEnd(); }
+  else if (st.phase === "match") st.phase = "menu";
 });
 
-function clamp(value, low, high) {
-  return Math.min(high, Math.max(low, value));
-}
-
-let audio = null;
-function blip(freq, seconds) {
-  if (!state.soundOn) return;
-  try {
-    audio = audio || new AudioContext();
-    const osc = audio.createOscillator();
-    const gain = audio.createGain();
-    osc.frequency.value = freq;
-    gain.gain.setValueAtTime(0.05, audio.currentTime);
-    gain.gain.exponentialRampToValueAtTime(0.001, audio.currentTime + seconds);
-    osc.connect(gain).connect(audio.destination);
-    osc.start();
-    osc.stop(audio.currentTime + seconds);
-  } catch { /* sound is decoration */ }
-}
-
-// Staged scenes for the entry screenshots: ?shot=1..4, real game rendering
-// of late-end states with a crowded house, guards and both teams on the ice.
-function stageShot(which) {
-  const place = (team, x, y, trailFrom) => {
-    const stone = makeStone(team, x, y);
-    stone.spin = team === 0 ? -0.6 : 0.6;
-    if (trailFrom) {
-      for (let i = 0; i <= 26; i++) {
-        const t = i / 26;
-        stone.trail.push({
-          x: trailFrom.x + (x - trailFrom.x) * t,
-          y: trailFrom.y + (y - trailFrom.y) * t + Math.sin(t * 3.1) * 12,
-          swept: t > 0.45,
-        });
-      }
+let last = performance.now();
+function frame(now) {
+  const dt = Math.min(0.033, (now - last) / 1000); last = now;
+  if (st.phase === "aim" && st.turn === 1) {
+    rivalTimer -= dt;
+    if (rivalTimer <= 0) {
+      const plan = planRivalShot({ stones: st.stones, thrown: st.thrown }, st.difficulty, rng);
+      st.message = `Ember calls ${plan.type.toUpperCase()}`;
+      throwCurrent(plan.angle, plan.power, plan.curl);
     }
-    state.stones.push(stone);
-    return stone;
-  };
-  state.score = [3, 2];
-  state.end = 4;
-  state.hammer = 0;
-  state.stats = { shots: 5, house: 3, hits: 2 };
-  state.endScores = ["2-0", "0-2", "1-0"];
-  if (which === 1) {
-    // Cover: last stone of the match, hammer in hand, house packed.
-    place(1, HOUSE.x - 8, HOUSE.y - 14);          // rival shot stone
-    place(0, HOUSE.x + 34, HOUSE.y + 26);
-    place(1, HOUSE.x - 52, HOUSE.y + 40);
-    place(0, HOUSE.x + 72, HOUSE.y - 44);
-    place(1, HOUSE.x - 84, HOUSE.y - 62);
-    place(0, HOUSE.x - 26, HOUSE.y + 96);
-    place(1, HOUSE.x + 104, HOUSE.y + 58);
-    place(0, HOUSE.x - 238, HOUSE.y - 52);        // your guard
-    place(1, HOUSE.x - 206, HOUSE.y + 66);        // rival guard
-    place(0, HOUSE.x - 128, HOUSE.y + 18);
-    state.thrown = [5, 6];
-    state.turn = 0;
-    state.shotType = "draw";
-    state.aimAngle = -0.018;
-    state.power = 332;
-    state.message = "Last stone — draw inside shot stone to win the match";
-    state.hint = "1/2/3 shot call · mouse aims · wheel power · A/D curl · SPACE throws";
-  } else if (which === 2) {
-    place(1, HOUSE.x - 24, HOUSE.y + 18);
-    place(0, HOUSE.x + 48, HOUSE.y - 40);
-    place(1, HOUSE.x - 76, HOUSE.y - 58);
-    place(0, HOUSE.x - 196, HOUSE.y + 84);        // guard
-    place(1, HOUSE.x - 348, HOUSE.y - 136);       // guard
-    place(0, HOUSE.x - 34, HOUSE.y + 94);
-    const live = place(0, 736, 322, { x: HACK.x, y: HACK.y });
-    state.liveStone = live;
-    state.end = 3;
-    state.thrown = [4, 3];
-    state.turn = 0;
-    state.phase = "slide";
-    state.shotType = "draw";
-    state.brush = { x: 824, y: 300 };
-    state.sweeping = true;
-    state.stats = { shots: 4, house: 2, hits: 1 };
-    state.endScores = ["2-0", "0-2"];
-    state.message = "Away it goes — sweep to carry it farther!";
-    state.hint = "Steer the sweepers ahead of the stone and hold SPACE to sweep";
-  } else if (which === 3) {
-    place(0, HOUSE.x - 12, HOUSE.y - 18);
-    place(0, HOUSE.x + 40, HOUSE.y + 34);
-    place(1, HOUSE.x - 62, HOUSE.y + 52);
-    place(0, HOUSE.x + 84, HOUSE.y - 30);
-    place(1, HOUSE.x + 16, HOUSE.y - 84);
-    place(0, HOUSE.x - 96, HOUSE.y - 44);
-    place(1, HOUSE.x + 108, HOUSE.y + 66);
-    place(0, HOUSE.x - 44, HOUSE.y + 104);
-    place(1, HOUSE.x - 222, HOUSE.y - 58);        // spent guard
-    place(0, HOUSE.x - 186, HOUSE.y + 78);        // spent guard
-    place(1, HOUSE.x + 148, HOUSE.y - 104);
-    place(1, HOUSE.x - 146, HOUSE.y + 122);
-    state.end = 3;
-    state.turn = 0;
-    state.thrown = [6, 6];
-    state.phase = "end";
-    state.bannerTitle = "YOU SCORE 2";
-    state.bannerText = "End 3 done · score 5–2 · hammer to RIVAL";
-    state.score = [5, 2];
-    state.hammer = 1;
-    state.stats = { shots: 6, house: 4, hits: 2 };
-    state.endScores = ["2-0", "0-2", "2-0"];
-    state.message = "YOU SCORE 2";
-    state.hint = "";
-  } else {
-    place(0, HOUSE.x + 30, HOUSE.y - 38).hitFlash = 1;   // shot stone, just hit
-    place(0, HOUSE.x - 44, HOUSE.y + 44);
-    place(1, HOUSE.x + 76, HOUSE.y + 36);
-    place(0, HOUSE.x - 88, HOUSE.y - 66);
-    place(1, HOUSE.x - 18, HOUSE.y + 98);
-    place(0, HOUSE.x + 112, HOUSE.y - 78);
-    place(1, HOUSE.x - 214, HOUSE.y + 58);        // guard
-    place(0, HOUSE.x - 168, HOUSE.y - 84);        // guard
-    place(1, HOUSE.x + 118, HOUSE.y + 100);
-    const live = place(1, HOUSE.x - 58, HOUSE.y - 6, { x: HACK.x, y: HACK.y });
-    live.hitFlash = 1;
-    state.liveStone = live;
-    state.score = [3, 3];
-    state.thrown = [5, 5];
-    state.turn = 1;
-    state.phase = "slide";
-    state.rivalKind = "takeout";
-    state.shotType = "takeout";
-    state.message = "Rival calls the takeout — shot stone is moving!";
-    state.hint = "Your sweepers stay off a rival stone — plan the reply";
   }
+  if (st.phase === "moving" && !params.get("scene")) {
+    const hitsBefore = st.stones.filter((s) => s.hitFlash > 0.9).length;
+    const still = stepStones(st.stones, dt, st.sweeping, st.brush);
+    if (st.sweeping && Math.random() < 0.12) sfx.sweep();
+    if (st.stones.some((s) => s.hitFlash > 0.9) && now - lastClack > 180) { sfx.clack(); lastClack = now; }
+    void hitsBefore;
+    if (!still && !params.get("scene")) finishShot();
+  }
+  drawScene(ctx, st, now / 1000);
+  requestAnimationFrame(frame);
 }
-
-const shot = new URLSearchParams(location.search).get("shot");
-if (shot) { stageShot(Number(shot)); state.frozen = true; }
-else startEnd();
 requestAnimationFrame(frame);
-window.hammerHouse = state; // exposed for headless gameplay tests
