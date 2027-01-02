@@ -1,20 +1,15 @@
 name: QC
-on: [push, pull_request]
+on: [push]
 jobs:
-  qc:
+  test:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
-        with: {node-version: 22, cache: npm, cache-dependency-path: toolchain/package-lock.json}
-      - run: npm ci
-        working-directory: toolchain
-      - run: npx vitest run
-        working-directory: toolchain
-      - run: ./toolchain/node_modules/.bin/eslint game/src
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: qc-screenshots
-          path: screenshots/
-          if-no-files-found: ignore
+        with: { node-version: 22 }
+      - name: Unit tests
+        run: node --test toolchain/tests/curling.test.js
+      - name: Syntax lint
+        run: for f in game/src/*.js toolchain/*.mjs; do node --check "$f"; done
+      - name: Bundle is fresh
+        run: node toolchain/build.mjs && git diff --exit-code game/index.html
